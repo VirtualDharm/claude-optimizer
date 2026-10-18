@@ -103,6 +103,16 @@ dashboard() {
   bar $mem_used_pct 24 "$(heat $mem_used_pct)"
   printf "  %s%sGB%s used of %sGB (%d%%)   ${DIM}like Activity Monitor${R}\n" "$(heat $mem_used_pct)" "$mem_used_gb" "$R" "$total_gb" $mem_used_pct
 
+  # CPU: second `top` sample (the first is the since-boot average), takes 1 s
+  local cpu_user cpu_sys cpu_pct load1 ncpu
+  read cpu_user cpu_sys <<< "$(top -l 2 -n 0 -s 1 2>/dev/null | awk '/^CPU usage/{u=$3; s=$5} END{gsub(/%/,"",u); gsub(/%/,"",s); printf "%.0f %.0f", u, s}')"
+  cpu_pct=$(( cpu_user + cpu_sys ))
+  load1=$(sysctl -n vm.loadavg | awk '{print $2}')
+  ncpu=$(sysctl -n hw.ncpu)
+  printf "  %-6s " "CPU"
+  bar $cpu_pct 24 "$(heat $cpu_pct)"
+  printf "  %s%d%%%s busy   ${DIM}user %d%% · system %d%% · load %s on %d threads${R}\n" "$(heat $cpu_pct)" $cpu_pct "$R" $cpu_user $cpu_sys "$load1" $ncpu
+
   printf "  %-6s " "PRESS"
   bar $used_pct 24 "$(heat $used_pct)"
   printf "  %s%d%%%s pressure   ${DIM}%d%% available (incl. reclaimable cache)${R}\n" "$(heat $used_pct)" $used_pct "$R" $free_pct
