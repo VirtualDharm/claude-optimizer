@@ -20,7 +20,7 @@ BLU=$'\033[38;5;75m';  MAG=$'\033[38;5;176m'; GRY=$'\033[38;5;245m'
 
 PROTECTED='kernel_task|WindowServer|loginwindow|launchd|SystemUIServer|Finder|Dock|coreaudiod|Terminal|iTerm'
 
-ROWS=15; SORT=mem; MODE=dash; TARGET=""; ALL=""; PORT=""
+ROWS=15; SORT=mem; MODE=dash; TARGET=""; ALL=""; PORT=""; ROW=""
 while (( $# )); do
   case "$1" in
     -w|--watch)  MODE=watch ;;
@@ -28,16 +28,20 @@ while (( $# )); do
     -a|--all)    ALL=all ;;
     -i|--pick)   MODE=pick ;;
     -n)          shift; ROWS=$1 ;;
+    <->)         ROW=$1 ;;                     # bare number = row from the table
     -h|--help)   MODE=help ;;
     clean)       MODE=clean ;;
     disk|-d)     MODE=disk ;;
     ports|-p)    MODE=ports ;;
     port)        MODE=ports; if (( $# > 1 )); then shift; PORT=$1; fi ;;
     big)         MODE=big ;;
-    *)           TARGET="$1"; MODE=kill ;;
+    *)           TARGET="${TARGET:+$TARGET }$1" ;;   # multi-word names: ram brave browser
   esac
   shift
 done
+# a name or row number means "quit it", with or without -i
+[[ -n $TARGET && $MODE == (dash|pick) ]] && MODE=kill
+[[ -n $ROW && $MODE == (dash|pick) ]] && MODE=pickrow
 
 # ── helpers ───────────────────────────────────────────────────────────────
 bar() {  # bar <pct> <width> <color>
@@ -218,27 +222,43 @@ dashboard() {
 # ── graceful quit ─────────────────────────────────────────────────────────
 quit_match() {
   local target="$1"
-  if [[ "$target" =~ ^($PROTECTED)$ ]] || [[ "${target:l}" == "finder" ]]; then
+  if (( ${#target} < 3 )); then
+    print -- "  ${YEL}name too short${R} '$target' — type at least 3 letters (or a row number: ram -i 2)"
+    return 1
+  fi
+  if [[ "${target:l}" =~ ^(${PROTECTED:l})$ ]]; then
     print -- "  ${RED}refused${R} — '$target' is a macOS-critical process"
     return 1
   fi
+  # match on the APP NAME column only (never the numbers), apps only unless -a,
+  # and never anything in PROTECTED
   local matches
-  matches=$(collect all | awk -v t="${target:l}" 'BEGIN{IGNORECASE=1} tolower($0) ~ t {print $3}' | head -5)
-  [[ -z $matches ]] && { print -- "  ${YEL}nothing matched${R} '$target'"; return 1; }
+  matches=$(collect $ALL | awk -F'\t' -v t="${target:l}" -v prot="^(${PROTECTED:l})$" \
+    'index(tolower($3), t) && tolower($3) !~ prot {print $3}' | sort -u | head -5)
+  [[ -z $matches ]] && { print -- "  ${YEL}nothing matched${R} '$target'  ${DIM}(names in the table, e.g. ram brave)${R}"; return 1; }
+  kill_apps "$matches"
+}
 
-  local before after freed
+kill_apps() {  # kill_apps <newline-separated app names from the table>
+  local matches="$1" before after freed app
   before=$(memory_pressure 2>/dev/null | awk -F': ' '/free percentage/{gsub(/%/,"",$2); print $2+0}')
-
   print -- "  quitting: ${B}${matches//$'\n'/, }${R}"
   # 1) polite AppleScript quit (lets apps save state)
   print -r -- "$matches" | while read -r app; do
     osascript -e "tell application \"$app\" to quit" 2>/dev/null
   done
   sleep 2
-  # 2) force whatever survived
-  pkill -i -f "$target" 2>/dev/null
+  # 2) force whatever survived — only that app's own processes:
+  #    everything inside "<name>.app/", or a plain process with exactly that name
+  print -r -- "$matches" | while read -r app; do
+    pkill -9 -f "/${app}\.app/" 2>/dev/null
+    pkill -9 -x "$app" 2>/dev/null
+  done
   sleep 1
-
+  print -r -- "$matches" | while read -r app; do
+    pgrep -f "/${app}\.app/" >/dev/null 2>&1 || pgrep -x "$app" >/dev/null 2>&1 &&
+      print -- "  ${YEL}still running:${R} $app ${DIM}(owned by root? try: sudo pkill -9 -f '/${app}.app/')${R}"
+  done
   after=$(memory_pressure 2>/dev/null | awk -F': ' '/free percentage/{gsub(/%/,"",$2); print $2+0}')
   freed=$(( after - before ))
   if (( freed > 0 )); then
@@ -427,15 +447,29 @@ ports_view() {   # ports_view [portnumber]  — list listeners, or free one port
 }
 
 # ── interactive pick ──────────────────────────────────────────────────────
+row_app() {  # row_app <n> — app name on row n of the table (same sort as shown)
+  local col=1; [[ $SORT == cpu ]] && col=2
+  collect $ALL | sort -t$'\t' -k${col} -rn | head -$ROWS | sed -n "${1}p" | cut -f3
+}
+
+pick_row() {  # pick_row <n>
+  local app; app=$(row_app "$1")
+  [[ -z $app ]] && { print -- "  ${YEL}no row $1${R}"; return 1; }
+  if [[ "${app:l}" =~ ^(${PROTECTED:l})$ ]]; then
+    print -- "  ${RED}refused${R} — '$app' is a macOS-critical process"; return 1
+  fi
+  print -n -- "  quit ${B}$app${R}? [y/N] "; read -r yn
+  [[ $yn == [yY]* ]] || { print -- "  cancelled"; return; }
+  kill_apps "$app"
+}
+
 pick() {
   dashboard
   print -n -- "  ${B}number to quit${R} ${DIM}(Enter = cancel):${R} "
-  read -r n
+  local n; read -r n
   [[ -z $n ]] && { print -- "  cancelled"; return; }
-  local app
-  app=$(collect $ALL | sort -rn | head -$ROWS | sed -n "${n}p" | cut -f3)
-  [[ -z $app ]] && { print -- "  ${YEL}no row $n${R}"; return; }
-  quit_match "$app"
+  [[ $n == <-> ]] || { print -- "  ${YEL}type a row number${R}"; return 1; }
+  pick_row "$n"
 }
 
 case $MODE in
@@ -449,6 +483,7 @@ case $MODE in
     print -- "  ${B}ram -n 25${R}      show 25 rows"
     print -- "  ${B}ram -a${R}         include background system daemons"
     print -- "  ${B}ram -i${R}         interactive — pick a number to quit"
+    print -- "  ${B}ram -i 2${R}       quit row 2 of the table (asks y/N)"
     print -- "  ${B}ram <name>${R}     quit apps matching name  (ram brave)"
     print -- "  ${B}ram clean${R}      purge inactive memory + app caches"
     print -- "  ${B}ram disk${R}       disk breakdown + quick wins"
@@ -464,5 +499,6 @@ case $MODE in
   ports)  ports_view "$PORT" ;;
   big)    big_files ;;
   pick)   pick ;;
+  pickrow) pick_row "$ROW" ;;
   *)      dashboard ;;
 esac
