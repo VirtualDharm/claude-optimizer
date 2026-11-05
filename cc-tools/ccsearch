@@ -33,6 +33,23 @@ def snippet_of(line, pat):
     s = max(0, mo.start()-60)
     return role, ' '.join(txt[s:mo.end()+60].split())
 
+def title_of(f):
+    """Session name: the last /rename title, else the agent name, else ''."""
+    title = agent = ''
+    try:
+        with open(f, encoding='utf-8', errors='replace') as fh:
+            for line in fh:
+                if '"custom-title"' in line or '"agent-name"' in line:
+                    try:
+                        d = json.loads(line)
+                        title = d.get('customTitle') or title
+                        agent = d.get('agentName') or agent
+                    except Exception:
+                        pass
+    except OSError:
+        pass
+    return title or agent
+
 hits = []
 for f in glob.glob(os.path.join(root, '*', '*.jsonl')):
     proj = os.path.basename(os.path.dirname(f)).replace('-' + os.path.expanduser('~').strip('/').replace('/', '-') + '-', '~/')
@@ -50,10 +67,11 @@ for f in glob.glob(os.path.join(root, '*', '*.jsonl')):
     if all(v is not None for v in found.values()):
         snips = [v for v in found.values() if v and v[0] is not None][:3]
         mt = datetime.datetime.fromtimestamp(os.path.getmtime(f)).strftime('%Y-%m-%d')
-        hits.append((os.path.getmtime(f), proj, sid, mt, snips))
+        hits.append((os.path.getmtime(f), proj, sid, mt, snips, title_of(f)))
 hits.sort(reverse=True)
-for _, proj, sid, mt, snips in hits:
-    print(f"\033[1m{sid}\033[0m  {mt}  {proj}")
+for _, proj, sid, mt, snips, title in hits:
+    name = f"\033[36m{title}\033[0m  " if title else "\033[2m(no name)\033[0m  "
+    print(f"\033[1m{sid}\033[0m  {name}{mt}  {proj}")
     for role, sn in snips[:2]:
         print(f"    [{role}] …{sn}…")
 print(f"\n{len(hits)} session(s). Resume: claude1 --resume <id>   (run inside the project dir)")
