@@ -1,4 +1,5 @@
 import { execFileSync } from 'child_process';
+import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as https from 'https';
 import { HttpsProxyAgent } from 'https-proxy-agent';
@@ -15,8 +16,12 @@ import { UsageErrorSchema } from './usage-types';
 
 // Cache configuration
 const CACHE_DIR = path.join(os.homedir(), '.cache', 'ccstatusline');
-const CACHE_FILE = path.join(CACHE_DIR, 'usage.json');
-const LOCK_FILE = path.join(CACHE_DIR, 'usage.lock');
+// Claude Code keys its keychain entry by config dir: "Claude Code-credentials-<sha256(dir)[:8]>" when
+// CLAUDE_CONFIG_DIR is set. Cache + lock per account too, so one login's numbers never show under another.
+const CONFIG_DIR_ENV = process.env.CLAUDE_CONFIG_DIR?.trim() ?? '';
+const ACCOUNT_SUFFIX = CONFIG_DIR_ENV ? `-${createHash('sha256').update(CONFIG_DIR_ENV).digest('hex').slice(0, 8)}` : '';
+const CACHE_FILE = path.join(CACHE_DIR, `usage${ACCOUNT_SUFFIX}.json`);
+const LOCK_FILE = path.join(CACHE_DIR, `usage${ACCOUNT_SUFFIX}.lock`);
 const CACHE_MAX_AGE = 180; // seconds
 const LOCK_MAX_AGE = 30;   // rate limit: only try API once per 30 seconds
 const DEFAULT_RATE_LIMIT_BACKOFF = 300; // seconds
@@ -91,7 +96,7 @@ function parseJsonWithSchema<T>(rawJson: string, schema: z.ZodType<T>): T | null
 
 function parseUsageAccessToken(rawJson: string): string | null {
     const parsed = parseJsonWithSchema(rawJson, UsageCredentialsSchema);
-    return parsed?.claudeAiOauth?.accessToken ?? null;
+    return parsed?.claudeAiOauth?.accessToken || null; // empty string = logged-out entry
 }
 
 function parseCachedUsageData(rawJson: string): UsageData | null {
@@ -352,6 +357,11 @@ function readUsageTokenFromCredentialsFile(): string | null {
 export function getUsageToken(): string | null {
     if (process.platform !== 'darwin') {
         return readUsageTokenFromCredentialsFile();
+    }
+
+    if (ACCOUNT_SUFFIX) { // own profile's login only — never borrow another account's token
+        return readUsageTokenFromMacKeychainService(MACOS_USAGE_CREDENTIALS_SERVICE + ACCOUNT_SUFFIX)
+            ?? readUsageTokenFromCredentialsFile();
     }
 
     return readUsageTokenFromMacKeychainService(MACOS_USAGE_CREDENTIALS_SERVICE)

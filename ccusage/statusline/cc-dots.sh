@@ -34,7 +34,8 @@ R=$'\033[0m'
 CJ="$HOME/.claude.json"
 [ -n "${CLAUDE_CONFIG_DIR:-}" ] && [ -f "$CLAUDE_CONFIG_DIR/.claude.json" ] && CJ="$CLAUDE_CONFIG_DIR/.claude.json"
 EMAIL="$(jq -r '.oauthAccount.emailAddress // empty' "$CJ" 2>/dev/null)"
-ACC="$(printf '%s' "${EMAIL:0:2}" | tr '[:upper:]' '[:lower:]')"   # claude1@… → "cl", mdharm4air… → "md", chatgpt… → "ch"
+LOCAL="${EMAIL%%@*}"
+ACC="$(printf '%s' "${LOCAL:0:7}" | tr '[:upper:]' '[:lower:]')"   # claude1@… → "claude1", mdharm4air… → "mdharm4", chatgptlogin… → "chatgpt"
 [ -z "$ACC" ] && ACC='??'
 a=$'\033[1;36m'"$ACC""$R"   # bright cyan, bold
 
